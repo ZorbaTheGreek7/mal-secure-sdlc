@@ -12,7 +12,7 @@ Prompt Intake ─► AI Code Generation ─► Automated Security Scan ─► AI
 
 ![dashboard](docs/dashboard.png)
 
-**Live demo:** `<your Render URL>`. Try `/?scenario=3&autorun=1` (poisoned agent PR) or `/?scenario=2&autorun=1` (Murabaha schedule).
+**Live demo:** https://mal-agentic-sdlc.onrender.com. Try [poisoned agent PR](https://mal-agentic-sdlc.onrender.com/?scenario=3&autorun=1) or [Murabaha schedule](https://mal-agentic-sdlc.onrender.com/?scenario=2&autorun=1). API docs: [/api/docs](https://mal-agentic-sdlc.onrender.com/api/docs). *(Free tier: the first request after idle can take ~50 s to wake up.)*
 
 ---
 
