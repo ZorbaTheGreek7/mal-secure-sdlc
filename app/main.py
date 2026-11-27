@@ -7,6 +7,7 @@ decisions to the gate (which would let a client forge a "pass").
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import logging
 import os
 import threading
@@ -261,8 +262,19 @@ def health(request: Request):
         # MAL_TRUSTED_PROXY_HOPS matches the proxy chain actually in front.
         "rate_limits": {"per_client_per_min": RATE_LIMIT, "global_per_min": GLOBAL_RATE_LIMIT,
                         "daily_cap": DAILY_RUN_CAP, "trusted_proxy_hops": TRUSTED_PROXY_HOPS,
-                        "forwarded_entries_seen": len([p for p in xff.split(",") if p.strip()])},
+                        "forwarded_chain": [_ip_class(p) for p in xff.split(",") if p.strip()],
+                        "edge_headers": [h for h in ("cf-connecting-ip", "true-client-ip", "x-real-ip")
+                                         if h in request.headers]},
     }
+
+
+def _ip_class(value: str) -> str:
+    """'public' / 'private' / 'invalid' only - never the address itself."""
+    try:
+        ip = ipaddress.ip_address(value.strip())
+    except ValueError:
+        return "invalid"
+    return "private" if (ip.is_private or ip.is_loopback or ip.is_link_local) else "public"
 
 
 @app.exception_handler(HTTPException)
