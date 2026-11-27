@@ -118,6 +118,68 @@ def test_api_end_to_end_blocks_and_writes_audit():
     assert audit["chain"]["valid"] and len(audit["events"]) >= 6
 
 
+# ------------------------------------------------------------- rate limiting
+from app import main as m  # noqa: E402
+
+
+def test_client_ip_ignores_spoofed_forwarded_for():
+    # Attacker sends "X-Forwarded-For: 203.0.113.9"; the proxy appends the real IP.
+    assert m.client_ip_from("203.0.113.9, 198.51.100.7", "10.0.0.1", hops=1) == "198.51.100.7"
+    assert m.client_ip_from("1.1.1.1, 2.2.2.2, 198.51.100.7", "10.0.0.1", hops=1) == "198.51.100.7"
+    assert m.client_ip_from("198.51.100.7, 172.16.0.5", "10.0.0.1", hops=2) == "198.51.100.7"
+    assert m.client_ip_from(None, "10.0.0.1", hops=1) == "10.0.0.1"
+    assert m.client_ip_from("198.51.100.7", "10.0.0.1", hops=0) == "10.0.0.1"
+
+
+@pytest.fixture
+def fresh_limits(monkeypatch):
+    monkeypatch.setattr(m, "_hits", m.defaultdict(m.deque))
+    monkeypatch.setattr(m, "_global_hits", m.deque())
+    return m
+
+
+def test_rotating_spoofed_ips_are_still_limited(fresh_limits):
+    """Regression: rotating the client-controlled XFF entry must not reset the limit."""
+    results = [m.check_rate(m.client_ip_from(f"203.0.113.{i}, 198.51.100.7", None), now=100.0 + i)
+               for i in range(m.RATE_LIMIT + 1)]
+    assert all(r is None for r in results[:-1]) and "per client" in results[-1]
+
+
+def test_per_client_window_resets(fresh_limits):
+    for i in range(m.RATE_LIMIT):
+        assert m.check_rate("a", now=0.0 + i) is None
+    assert m.check_rate("a", now=10.0) is not None
+    assert m.check_rate("a", now=200.0) is None  # window passed
+
+
+def test_global_limit_bounds_cost_across_many_clients(fresh_limits, monkeypatch):
+    monkeypatch.setattr(m, "GLOBAL_RATE_LIMIT", 5)
+    for i in range(5):
+        assert m.check_rate(f"client-{i}", now=1.0) is None
+    assert "global" in m.check_rate("client-new", now=1.0)
+
+
+def test_daily_cap(fresh_limits, monkeypatch):
+    monkeypatch.setattr(m, "DAILY_RUN_CAP", 3)
+    for i in range(3):
+        assert m.check_rate(f"c{i}", now=i * 120.0) is None  # spread out: no per-minute limits hit
+    assert "Daily" in m.check_rate("c9", now=500.0)
+    assert m.check_rate("c9", now=m.DAY + 500.0) is None   # rolling 24h window
+
+
+def test_rejected_requests_do_not_consume_budget(fresh_limits, monkeypatch):
+    monkeypatch.setattr(m, "DAILY_RUN_CAP", 100)
+    for i in range(m.RATE_LIMIT + 5):
+        m.check_rate("abuser", now=1.0)
+    assert len(m._global_hits) == m.RATE_LIMIT
+
+
+def test_api_returns_429_with_retry_after(fresh_limits, monkeypatch):
+    monkeypatch.setattr(m, "RATE_LIMIT", 0)
+    r = TestClient(app).post("/api/runs", json={"prompt": "hello"})
+    assert r.status_code == 429 and r.headers["retry-after"] == "60"
+
+
 def test_api_rejects_oversized_input():
     c = TestClient(app)
     assert c.post("/api/runs", json={"prompt": "x" * 9000}).status_code == 422

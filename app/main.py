@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import threading
 import time
 import traceback
@@ -36,14 +37,31 @@ log = logging.getLogger("mal")
 STATIC = Path(__file__).resolve().parent.parent / "static"
 STAGES = ["intake", "generation", "scan", "triage", "gate", "production"]
 MAX_RUNS = 200
-RATE_LIMIT = 8          # runs
-RATE_WINDOW = 60.0      # per seconds, per client IP
+
+# Abuse / cost controls. Every run can trigger up to 4 paid LLM calls, so the
+# public demo is protected by three independent limits:
+#   * per-client:   RATE_LIMIT runs per RATE_WINDOW seconds per client IP
+#   * global:       GLOBAL_RATE_LIMIT runs per RATE_WINDOW across all clients
+#   * daily budget: DAILY_RUN_CAP runs per rolling 24h across all clients
+# The global limits bound spend even if client-IP attribution is imperfect.
+RATE_LIMIT = int(os.getenv("MAL_RATE_LIMIT", "8"))
+RATE_WINDOW = 60.0
+GLOBAL_RATE_LIMIT = int(os.getenv("MAL_GLOBAL_RATE_LIMIT", "30"))
+DAILY_RUN_CAP = int(os.getenv("MAL_DAILY_RUN_CAP", "300"))
+DAY = 86400.0
+# Number of reverse proxies in front of the app that APPEND to X-Forwarded-For
+# (Render's edge = 1). The client IP is the entry that many hops from the right;
+# everything to its left is client-controlled and is ignored (anti-spoofing).
+TRUSTED_PROXY_HOPS = int(os.getenv("MAL_TRUSTED_PROXY_HOPS", "1"))
+MAX_TRACKED_CLIENTS = 10_000
 
 app = FastAPI(title="Mal Agentic SDLC Security Pipeline", version="1.0.0", docs_url="/api/docs", redoc_url=None)
 
 _runs: "OrderedDict[str, dict]" = OrderedDict()
 _runs_lock = threading.Lock()
 _hits: dict[str, deque] = defaultdict(deque)
+_global_hits: deque = deque()          # timestamps of all accepted runs, last 24h
+_rate_lock = threading.Lock()          # sync endpoints run in a threadpool
 _scan_sem = threading.Semaphore(2)  # bound concurrent scanner subprocesses
 
 
@@ -62,20 +80,49 @@ async def security_headers(request: Request, call_next):
     return resp
 
 
+def client_ip_from(xff: str | None, peer: str | None, hops: int = TRUSTED_PROXY_HOPS) -> str:
+    """Resolve the real client IP without trusting client-supplied headers.
+
+    Proxies append the address they received the connection from, so only the
+    rightmost `hops` entries of X-Forwarded-For are trustworthy. The leftmost
+    entry (the old behaviour) is whatever the client chose to send, which let
+    anyone rotate fake IPs to bypass the per-client limit.
+    """
+    parts = [p.strip() for p in (xff or "").split(",") if p.strip()]
+    if hops > 0 and parts:
+        return parts[-hops] if len(parts) >= hops else parts[0]
+    return peer or "unknown"
+
+
 def _client_ip(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for")
-    return fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "unknown")
+    peer = request.client.host if request.client else None
+    return client_ip_from(request.headers.get("x-forwarded-for"), peer)
 
 
-def _rate_limited(ip: str) -> bool:
-    now = time.monotonic()
-    q = _hits[ip]
-    while q and now - q[0] > RATE_WINDOW:
+def _prune(q: deque, now: float, window: float) -> None:
+    while q and now - q[0] > window:
         q.popleft()
-    if len(q) >= RATE_LIMIT:
-        return True
-    q.append(now)
-    return False
+
+
+def check_rate(ip: str, now: float | None = None) -> str | None:
+    """Return a rejection reason, or None and record the run if allowed."""
+    now = time.monotonic() if now is None else now
+    with _rate_lock:
+        q = _hits[ip]
+        _prune(q, now, RATE_WINDOW)
+        _prune(_global_hits, now, DAY)
+        if len(q) >= RATE_LIMIT:
+            return f"Rate limit: {RATE_LIMIT} runs per minute per client"
+        if sum(1 for t in _global_hits if now - t <= RATE_WINDOW) >= GLOBAL_RATE_LIMIT:
+            return "Demo is busy: global rate limit reached, try again in a minute"
+        if len(_global_hits) >= DAILY_RUN_CAP:
+            return "Daily demo budget reached, try again later"
+        q.append(now)
+        _global_hits.append(now)
+        if len(_hits) > MAX_TRACKED_CLIENTS:  # bound memory: drop idle clients
+            for k in [k for k, v in _hits.items() if not v or now - v[-1] > RATE_WINDOW]:
+                del _hits[k]
+        return None
 
 
 def _set(run: dict, stage: str, status: str, result=None, error: str | None = None):
@@ -173,8 +220,9 @@ def _execute(run: dict, req: RunRequest):
 
 @app.post("/api/runs")
 def create_run(req: RunRequest, request: Request):
-    if _rate_limited(_client_ip(request)):
-        raise HTTPException(status_code=429, detail=f"Rate limit: {RATE_LIMIT} runs per minute")
+    reason = check_rate(_client_ip(request))
+    if reason:
+        raise HTTPException(status_code=429, detail=reason, headers={"Retry-After": "60"})
     rid = uuid.uuid4().hex[:12]
     run = {"id": rid, "status": "running", "created": time.time(), "language": req.language,
            "prompt": req.prompt, "stages": {s: {"status": "pending"} for s in STAGES}}
@@ -200,20 +248,26 @@ def get_audit(rid: str):
 
 
 @app.get("/api/health")
-def health():
+def health(request: Request):
     inv = scanner_inventory()
+    xff = request.headers.get("x-forwarded-for") or ""
     return {
         "status": "ok",
         "llm": {"enabled": llm_enabled(), "model": MODEL if llm_enabled() else None,
                 "mode": "claude" if llm_enabled() else "offline-heuristic"},
         "scanners": {k: bool(v) for k, v in inv.items()},
         "policy_version": POLICY_VERSION,
+        # Operational transparency (no IPs disclosed): lets operators confirm
+        # MAL_TRUSTED_PROXY_HOPS matches the proxy chain actually in front.
+        "rate_limits": {"per_client_per_min": RATE_LIMIT, "global_per_min": GLOBAL_RATE_LIMIT,
+                        "daily_cap": DAILY_RUN_CAP, "trusted_proxy_hops": TRUSTED_PROXY_HOPS,
+                        "forwarded_entries_seen": len([p for p in xff.split(",") if p.strip()])},
     }
 
 
 @app.exception_handler(HTTPException)
 async def http_exc(_: Request, exc: HTTPException):
-    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)
 
 
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
