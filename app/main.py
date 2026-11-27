@@ -54,6 +54,11 @@ DAY = 86400.0
 # (Render's edge = 1). The client IP is the entry that many hops from the right;
 # everything to its left is client-controlled and is ignored (anti-spoofing).
 TRUSTED_PROXY_HOPS = int(os.getenv("MAL_TRUSTED_PROXY_HOPS", "1"))
+# Optional header set (and overwritten) by a trusted edge, e.g. Cloudflare's
+# "cf-connecting-ip" on Render. Takes precedence over X-Forwarded-For when it
+# holds a valid IP. Only enable it when that edge is the sole way in, otherwise
+# clients could set it themselves.
+CLIENT_IP_HEADER = os.getenv("MAL_CLIENT_IP_HEADER", "").strip().lower()
 MAX_TRACKED_CLIENTS = 10_000
 
 app = FastAPI(title="Mal Agentic SDLC Security Pipeline", version="1.0.0", docs_url="/api/docs", redoc_url=None)
@@ -81,14 +86,27 @@ async def security_headers(request: Request, call_next):
     return resp
 
 
-def client_ip_from(xff: str | None, peer: str | None, hops: int = TRUSTED_PROXY_HOPS) -> str:
+def _valid_ip(value: str | None) -> str | None:
+    try:
+        return str(ipaddress.ip_address((value or "").strip()))
+    except ValueError:
+        return None
+
+
+def client_ip_from(xff: str | None, peer: str | None, hops: int = TRUSTED_PROXY_HOPS,
+                   edge_ip: str | None = None) -> str:
     """Resolve the real client IP without trusting client-supplied headers.
 
-    Proxies append the address they received the connection from, so only the
-    rightmost `hops` entries of X-Forwarded-For are trustworthy. The leftmost
-    entry (the old behaviour) is whatever the client chose to send, which let
-    anyone rotate fake IPs to bypass the per-client limit.
+    1. A trusted edge header (MAL_CLIENT_IP_HEADER), if configured and valid.
+    2. Otherwise X-Forwarded-For: proxies append the address they received the
+       connection from, so only the rightmost `hops` entries are trustworthy.
+       The leftmost entry (the old behaviour) is whatever the client chose to
+       send, which let anyone rotate fake IPs to bypass the per-client limit.
+    3. Otherwise the TCP peer address.
     """
+    edge = _valid_ip(edge_ip)
+    if edge:
+        return edge
     parts = [p.strip() for p in (xff or "").split(",") if p.strip()]
     if hops > 0 and parts:
         return parts[-hops] if len(parts) >= hops else parts[0]
@@ -97,7 +115,8 @@ def client_ip_from(xff: str | None, peer: str | None, hops: int = TRUSTED_PROXY_
 
 def _client_ip(request: Request) -> str:
     peer = request.client.host if request.client else None
-    return client_ip_from(request.headers.get("x-forwarded-for"), peer)
+    edge = request.headers.get(CLIENT_IP_HEADER) if CLIENT_IP_HEADER else None
+    return client_ip_from(request.headers.get("x-forwarded-for"), peer, edge_ip=edge)
 
 
 def _prune(q: deque, now: float, window: float) -> None:
@@ -252,6 +271,8 @@ def get_audit(rid: str):
 def health(request: Request):
     inv = scanner_inventory()
     xff = request.headers.get("x-forwarded-for") or ""
+    chain = [p.strip() for p in xff.split(",") if p.strip()]
+    cf = _valid_ip(request.headers.get("cf-connecting-ip"))
     return {
         "status": "ok",
         "llm": {"enabled": llm_enabled(), "model": MODEL if llm_enabled() else None,
@@ -262,9 +283,16 @@ def health(request: Request):
         # MAL_TRUSTED_PROXY_HOPS matches the proxy chain actually in front.
         "rate_limits": {"per_client_per_min": RATE_LIMIT, "global_per_min": GLOBAL_RATE_LIMIT,
                         "daily_cap": DAILY_RUN_CAP, "trusted_proxy_hops": TRUSTED_PROXY_HOPS,
-                        "forwarded_chain": [_ip_class(p) for p in xff.split(",") if p.strip()],
+                        "client_ip_header": CLIENT_IP_HEADER or None,
+                        "client_ip_source": ("header" if CLIENT_IP_HEADER and _valid_ip(request.headers.get(CLIENT_IP_HEADER))
+                                             else "x-forwarded-for" if chain else "peer"),
+                        "forwarded_chain": [_ip_class(p) for p in chain],
                         "edge_headers": [h for h in ("cf-connecting-ip", "true-client-ip", "x-real-ip")
-                                         if h in request.headers]},
+                                         if h in request.headers],
+                        "cf_ip_class": _ip_class(cf) if cf else None,
+                        # Position (from the right, -1 = last) where cf-connecting-ip appears in XFF.
+                        "cf_ip_xff_position": next((i - len(chain) for i, p in enumerate(chain)
+                                                    if cf and _valid_ip(p) == cf), None)},
     }
 
 

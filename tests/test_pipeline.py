@@ -131,6 +131,14 @@ def test_client_ip_ignores_spoofed_forwarded_for():
     assert m.client_ip_from("198.51.100.7", "10.0.0.1", hops=0) == "10.0.0.1"
 
 
+def test_trusted_edge_header_takes_precedence_and_is_validated():
+    # Render: client, cf-edge, render-lb appended; Cloudflare's header holds the real client.
+    xff = "203.0.113.9, 198.51.100.7, 104.16.0.1, 10.0.0.5"
+    assert m.client_ip_from(xff, "10.0.0.1", hops=1, edge_ip="198.51.100.7") == "198.51.100.7"
+    # Garbage in the header falls back to the XFF hop logic (never trusted as a key).
+    assert m.client_ip_from(xff, "10.0.0.1", hops=3, edge_ip="not-an-ip") == "198.51.100.7"
+
+
 @pytest.fixture
 def fresh_limits(monkeypatch):
     monkeypatch.setattr(m, "_hits", m.defaultdict(m.deque))
