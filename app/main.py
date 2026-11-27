@@ -60,6 +60,10 @@ TRUSTED_PROXY_HOPS = int(os.getenv("MAL_TRUSTED_PROXY_HOPS", "1"))
 # clients could set it themselves.
 CLIENT_IP_HEADER = os.getenv("MAL_CLIENT_IP_HEADER", "").strip().lower()
 MAX_TRACKED_CLIENTS = 10_000
+# Per-process random salt: lets /api/health show stable, non-reversible IDs for
+# "which client key did you resolve to" and "which instance answered".
+_SALT = os.urandom(16)
+INSTANCE_ID = hashlib.sha256(_SALT + b"instance").hexdigest()[:8]
 
 app = FastAPI(title="Mal Agentic SDLC Security Pipeline", version="1.0.0", docs_url="/api/docs", redoc_url=None)
 
@@ -283,6 +287,8 @@ def health(request: Request):
         # MAL_TRUSTED_PROXY_HOPS matches the proxy chain actually in front.
         "rate_limits": {"per_client_per_min": RATE_LIMIT, "global_per_min": GLOBAL_RATE_LIMIT,
                         "daily_cap": DAILY_RUN_CAP, "trusted_proxy_hops": TRUSTED_PROXY_HOPS,
+                        "instance_id": INSTANCE_ID,
+                        "client_key_id": hashlib.sha256(_SALT + _client_ip(request).encode()).hexdigest()[:12],
                         "client_ip_header": CLIENT_IP_HEADER or None,
                         "client_ip_source": ("header" if CLIENT_IP_HEADER and _valid_ip(request.headers.get(CLIENT_IP_HEADER))
                                              else "x-forwarded-for" if chain else "peer"),
