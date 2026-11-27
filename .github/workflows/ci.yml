@@ -1,0 +1,26 @@
+name: ci
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Install
+        run: |
+          pip install -r requirements-dev.txt
+          python -m venv /tmp/semgrep && /tmp/semgrep/bin/pip install semgrep==1.187.0
+          curl -sSfL -o /tmp/gl.tgz https://github.com/gitleaks/gitleaks/releases/download/v8.28.0/gitleaks_8.28.0_linux_x64.tar.gz
+          echo "a65b5253807a68ac0cafa4414031fd740aeb55f54fb7e55f386acb52e6a840eb  /tmp/gl.tgz" | sha256sum -c -
+          tar -xzf /tmp/gl.tgz -C /tmp gitleaks
+      - name: Tests
+        env: { SEMGREP_BIN: /tmp/semgrep/bin/semgrep, GITLEAKS_BIN: /tmp/gitleaks }
+        run: pytest -q
+      - name: Dogfood - scan this repo with its own tools
+        run: |
+          /tmp/gitleaks git . --no-banner --redact
+          bandit -q -r app -ll

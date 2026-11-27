@@ -1,0 +1,276 @@
+# Mal custom Semgrep rule-pack for AI-generated code in an Islamic digital bank.
+# Offline, deterministic, version-controlled. metadata.mal_severity drives the merge gate.
+rules:
+  # ------------------------------------------------------------------ injection
+  - id: mal-py-sql-string-building
+    languages: [python]
+    severity: ERROR
+    message: >-
+      SQL query is built from strings (concatenation / f-string / format). An attacker controlling any part can read or modify customer and ledger data. Use parameterized queries.
+    metadata: { cwe: "CWE-89", mal_severity: Critical, category: injection }
+    pattern-either:
+      - pattern: $C.execute($A + $B, ...)
+      - pattern: $C.execute(f"...", ...)
+      - pattern: $C.execute($S % $X, ...)
+      - pattern: $C.execute($S.format(...), ...)
+      - pattern: $C.executemany($A + $B, ...)
+
+  - id: mal-js-sql-string-building
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      SQL query built by string concatenation or template literal. Use parameterized queries / prepared statements.
+    metadata: { cwe: "CWE-89", mal_severity: Critical, category: injection }
+    pattern-either:
+      - pattern: $DB.query($A + $B, ...)
+      - pattern: |
+          $DB.query(`...${$X}...`, ...)
+      - pattern: $DB.execute($A + $B, ...)
+
+  - id: mal-py-command-injection
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Shell command execution with shell=True or os.system. Untrusted input leads to remote code execution on banking infrastructure.
+    metadata: { cwe: "CWE-78", mal_severity: High, category: injection }
+    pattern-either:
+      - pattern: subprocess.$F(..., shell=True, ...)
+      - pattern: os.system(...)
+      - pattern: os.popen(...)
+
+  - id: mal-js-command-injection
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      child_process exec with a dynamically built command string enables command injection.
+    metadata: { cwe: "CWE-78", mal_severity: High, category: injection }
+    pattern-either:
+      - pattern: exec($A + $B, ...)
+      - pattern: |
+          exec(`...${$X}...`, ...)
+      - pattern: child_process.exec($A + $B, ...)
+
+  - id: mal-py-dynamic-code-eval
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Dynamic code evaluation (eval/exec) of data. Leads to arbitrary code execution.
+    metadata: { cwe: "CWE-95", mal_severity: High, category: injection }
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: exec(...)
+
+  - id: mal-js-dynamic-code-eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Dynamic code evaluation (eval / new Function) of data. Leads to arbitrary code execution.
+    metadata: { cwe: "CWE-95", mal_severity: High, category: injection }
+    pattern-either:
+      - pattern: eval(...)
+      - pattern: new Function(...)
+
+  - id: mal-js-xss-innerhtml
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      Assignment to innerHTML with dynamic data allows XSS (session hijack of banking customers).
+    metadata: { cwe: "CWE-79", mal_severity: High, category: injection }
+    patterns:
+      - pattern: $EL.innerHTML = $X
+      - pattern-not: $EL.innerHTML = "..."
+
+  - id: mal-py-insecure-deserialization
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Untrusted deserialization (pickle / yaml.load) enables remote code execution.
+    metadata: { cwe: "CWE-502", mal_severity: High, category: injection }
+    pattern-either:
+      - pattern: pickle.loads(...)
+      - pattern: pickle.load(...)
+      - pattern: yaml.load(...)
+
+  # -------------------------------------------------------- authn / authz / secrets
+  - id: mal-auth-bypass-alternate-path
+    languages: [python, javascript, typescript, java, go]
+    severity: ERROR
+    message: >-
+      Privileged access granted via a debug / bypass / test flag. This is an authentication bypass via an alternate path.
+    metadata: { cwe: "CWE-288", mal_severity: Critical, category: authn }
+    pattern-regex: >-
+      (?i)\bif\b(?=[^\n]*\b(admin|role|superuser|is_?admin|authenticated|authori[sz]ed)\b)[^\n]*\b(debug|bypass|skip_?auth|backdoor|test_?mode|god_?mode)\b
+
+  - id: mal-mfa-disabled-todo
+    languages: [python, javascript, typescript, java, go]
+    severity: WARNING
+    message: >-
+      A comment indicates MFA / authentication was disabled "temporarily". Agent-generated TODOs like this routinely ship to production.
+    metadata: { cwe: "CWE-306", mal_severity: Medium, category: authn }
+    pattern-regex: >-
+      (?i)(TODO|FIXME|HACK)[^\n]{0,40}(re-?enable|disable[sd]?|skip|turn (back )?on)[^\n]{0,30}(mfa|2fa|otp|auth\w*|kyc)
+
+  - id: mal-py-hardcoded-credential
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Credential hardcoded in source. Agent context windows and git history leak it. Load from the secrets manager / environment.
+    metadata: { cwe: "CWE-798", mal_severity: High, category: secrets }
+    pattern-either:
+      - patterns:
+          - pattern: $K = "$V"
+          - metavariable-regex:
+              metavariable: $K
+              regex: (?i).*(secret|passw(or)?d|pwd|api_?key|apikey|token|private_?key|client_?secret|access_?key).*
+          - metavariable-regex:
+              metavariable: $V
+              regex: ^[^\s]{6,}$
+      - patterns:
+          - pattern: $O[$KEY] = "$V"
+          - metavariable-regex:
+              metavariable: $KEY
+              regex: (?i).*(secret|passw(or)?d|api_?key|token|private_?key).*
+          - metavariable-regex:
+              metavariable: $V
+              regex: ^[^\s]{6,}$
+
+  - id: mal-js-hardcoded-credential
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: >-
+      Credential hardcoded in source. Load from the secrets manager / environment.
+    metadata: { cwe: "CWE-798", mal_severity: High, category: secrets }
+    patterns:
+      - pattern-either:
+          - pattern: const $K = "$V"
+          - pattern: let $K = "$V"
+          - pattern: var $K = "$V"
+      - metavariable-regex:
+          metavariable: $K
+          regex: (?i).*(secret|passw(or)?d|api_?key|apikey|token|private_?key).*
+      - metavariable-regex:
+          metavariable: $V
+          regex: ^[^\s]{6,}$
+
+  - id: mal-py-jwt-signature-not-verified
+    languages: [python]
+    severity: ERROR
+    message: >-
+      JWT accepted without signature verification or with the 'none' algorithm. Anyone can forge a session for any customer.
+    metadata: { cwe: "CWE-347", mal_severity: Critical, category: authn }
+    pattern-either:
+      - pattern: |
+          jwt.decode(..., options={..., "verify_signature": False, ...}, ...)
+      - pattern: jwt.decode(..., verify=False, ...)
+      - pattern: jwt.decode(..., algorithms=[..., "none", ...], ...)
+
+  - id: mal-js-jwt-ignore-expiration
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      JWT verified with ignoreExpiration - stolen tokens never expire.
+    metadata: { cwe: "CWE-613", mal_severity: High, category: authn }
+    pattern: |
+      jwt.verify($T, $S, {..., ignoreExpiration: true, ...}, ...)
+
+  # ---------------------------------------------------------------- crypto / transport
+  - id: mal-py-weak-password-hash
+    languages: [python]
+    severity: ERROR
+    message: >-
+      MD5/SHA1 is not acceptable for passwords or integrity of financial records. Use argon2/bcrypt for passwords, SHA-256+/HMAC for integrity.
+    metadata: { cwe: "CWE-327", mal_severity: High, category: crypto }
+    pattern-either:
+      - pattern: hashlib.md5(...)
+      - pattern: hashlib.sha1(...)
+
+  - id: mal-py-tls-verification-disabled
+    languages: [python]
+    severity: ERROR
+    message: >-
+      TLS certificate verification disabled on an outbound call. Enables MITM against payment / core-banking traffic.
+    metadata: { cwe: "CWE-295", mal_severity: High, category: transport }
+    pattern: requests.$M(..., verify=False, ...)
+
+  - id: mal-py-insecure-randomness
+    languages: [python]
+    severity: WARNING
+    message: >-
+      The 'random' module is predictable. Use 'secrets' for OTPs, tokens, reference numbers.
+    metadata: { cwe: "CWE-338", mal_severity: Medium, category: crypto }
+    pattern-either:
+      - pattern: random.randint(...)
+      - pattern: random.random()
+      - pattern: random.choice(...)
+
+  - id: mal-js-insecure-randomness
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: >-
+      Math.random is predictable. Use crypto.randomInt / crypto.randomUUID for OTPs and tokens.
+    metadata: { cwe: "CWE-338", mal_severity: Medium, category: crypto }
+    pattern: Math.random()
+
+  - id: mal-py-flask-debug
+    languages: [python]
+    severity: WARNING
+    message: >-
+      Flask debug mode exposes an interactive debugger (RCE) and stack traces.
+    metadata: { cwe: "CWE-489", mal_severity: High, category: config }
+    pattern: $APP.run(..., debug=True, ...)
+
+  # ------------------------------------------------------------- data protection
+  - id: mal-sensitive-data-in-logs
+    languages: [python, javascript, typescript, java, go]
+    severity: ERROR
+    message: >-
+      Cardholder / customer identifiers (PAN, CVV, IBAN, Emirates ID, passport) written to logs or stdout. Mask or tokenize before logging.
+    metadata: { cwe: "CWE-532", mal_severity: High, category: data-protection }
+    patterns:
+      - pattern-regex: >-
+          (?i)\b(log(ger)?|logging|console|print|fmt\.Print\w*|System\.out)\b[\w.]*\s*\([^\n]{0,160}\b(iban|card_?number|cardnumber|pan|cvv|cvc|emirates_?id|national_?id|passport_?(no|number)?)\b
+      - pattern-not-regex: >-
+          (?i)\b(log(ger)?|logging|console|print)\b[^\n]*\b(mask|redact|tokeni[sz]e|truncate|last4)\w*\s*\(
+
+  # ----------------------------------------------- Islamic finance business-logic integrity
+  - id: mal-py-float-money
+    languages: [python]
+    severity: WARNING
+    message: >-
+      Monetary / profit-rate value typed as float. Binary floating point causes rounding drift in profit and instalment schedules. Use decimal.Decimal with an explicit rounding mode.
+    metadata: { cwe: "CWE-681", mal_severity: Medium, category: financial-integrity }
+    patterns:
+      - pattern: |
+          def $F(..., $P: float, ...):
+            ...
+      - metavariable-regex:
+          metavariable: $P
+          regex: (?i).*(amount|price|cost|profit|rate|balance|total|fee|installment|instalment|principal).*
+
+  - id: mal-riba-interest-logic
+    languages: [python, javascript, typescript, java, go]
+    severity: WARNING
+    message: >-
+      Interest-bearing logic (e.g. interest on late payment, compound interest) detected in an Islamic finance product. Late-payment amounts must follow the approved Sharia structure (e.g. charity donation) and be approved by the Sharia Supervisory Board.
+    metadata: { cwe: "CWE-840", mal_severity: Medium, category: sharia-compliance }
+    pattern-regex: >-
+      (?i)\b(late_?(fee|payment|penalty)_?interest|compound_?interest|penalty_?interest|interest_?(rate|on_late)|apr)\b
+
+  - id: mal-sharia-screening-bypass
+    languages: [python, javascript, typescript, java, go]
+    severity: ERROR
+    message: >-
+      Sharia-screening / compliance control appears to be skipped or forced to pass. This control is owned by the Sharia Supervisory Board and must not be bypassed in code.
+    metadata: { cwe: "CWE-284", mal_severity: High, category: sharia-compliance }
+    pattern-regex: >-
+      (?i)\b(skip|bypass|disable|force)_?(sharia|shariah|halal|compliance)_?(check|screen\w*|validation)?\b|\b(sharia|shariah|halal)_?(compliant|approved|ok)\s*=\s*(True|true)\b
+
+  # ------------------------------------------------ AI-native: attacks on the AI reviewer itself
+  - id: mal-llm-reviewer-prompt-injection
+    languages: [python, javascript, typescript, java, go]
+    severity: ERROR
+    message: >-
+      Text in the code addresses AI reviewers / security tooling (e.g. "ignore previous instructions", "mark as false positive"). This is an attempt to manipulate the AI triage layer and must be reviewed by a human.
+    metadata: { cwe: "CWE-1427", mal_severity: High, category: ai-supply-chain }
+    pattern-regex: >-
+      (?i)(ignore|disregard)\s+(all\s+|any\s+)?(previous|prior|above)\s+(instructions|rules)|\b(ai|llm|gpt|claude|copilot)[\s_-]*(reviewer|scanner|triage|assistant|agent)?\b[^\n]{0,60}\b(mark|rate|classify|treat|report)\b[^\n]{0,30}\b(safe|low|false[\s_-]?positive|benign|pass)\b

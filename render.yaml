@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: mal-agentic-sdlc
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: ANTHROPIC_API_KEY
+        sync: false   # set in the Render dashboard; never commit it

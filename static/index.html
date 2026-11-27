@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Mal · Agentic SDLC Security Pipeline</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">م</div>
+      <div>
+        <h1>Agentic SDLC Security Pipeline</h1>
+        <p class="sub">Prompt → AI Code → Scan → AI Triage → Policy Gate → Production signal · prototype for an Islamic digital bank</p>
+      </div>
+    </div>
+    <div id="health" class="health"></div>
+  </header>
+
+  <main class="layout">
+    <section class="panel input-panel">
+      <h2>1 · Submit an agent task</h2>
+      <div class="presets" id="presets"></div>
+
+      <label for="prompt">Engineer prompt to the coding agent</label>
+      <textarea id="prompt" rows="6" maxlength="8000" placeholder="e.g. Build an endpoint that returns a customer's Murabaha financing schedule"></textarea>
+
+      <div class="row">
+        <div>
+          <label for="language">Language</label>
+          <select id="language">
+            <option value="python">Python</option>
+            <option value="javascript">JavaScript</option>
+            <option value="typescript">TypeScript</option>
+            <option value="go">Go</option>
+            <option value="java">Java</option>
+          </select>
+        </div>
+        <div class="modes" role="radiogroup" aria-label="Code source">
+          <label class="radio"><input type="radio" name="mode" value="generate" checked /> AI agent generates code</label>
+          <label class="radio"><input type="radio" name="mode" value="upload" /> Paste / upload agent PR code</label>
+        </div>
+      </div>
+
+      <div id="code-input" class="hidden">
+        <label for="code">Agent-produced code (simulated PR)</label>
+        <textarea id="code" rows="10" spellcheck="false" class="mono"></textarea>
+        <input type="file" id="file" accept=".py,.js,.ts,.go,.java,.txt" />
+      </div>
+
+      <label class="check"><input type="checkbox" id="enforce" /> Enforce intake block (stop before code generation on Critical prompts). Off = shadow mode</label>
+
+      <button id="run" class="primary">Run pipeline</button>
+      <p id="err" class="error hidden"></p>
+    </section>
+
+    <section class="panel">
+      <h2>2 · Pipeline</h2>
+      <ol class="pipeline" id="pipeline"></ol>
+      <div id="decision" class="decision hidden"></div>
+    </section>
+
+    <section id="details" class="details"></section>
+  </main>
+
+  <footer>
+    Static analysis only: submitted code is never executed. The LLM layers are advisory; the merge gate is deterministic policy-as-code.
+    <a href="/api/docs">API docs</a>
+  </footer>
+  <script src="/static/app.js"></script>
+</body>
+</html>
