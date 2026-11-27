@@ -62,7 +62,7 @@ The triage agent and the rule-pack go beyond generic AppSec. They cover risks sp
 3. **Fail closed:** a scanner error, pipeline exception or model outage never results in a "pass". Without an API key, every LLM stage degrades to a deterministic engine so the gate still works.
 4. **Server-authoritative pipeline:** the browser submits input and observes progress; it can't supply findings or decisions to the gate.
 5. **Make the secure path the fast path:** the safer-prompt rewrite and the agent fix prompt keep developer velocity while closing the loop with the coding agent.
-6. **Abuse-resistant public demo:** per-client rate limit (8 runs/min, keyed on the proxy-appended IP so spoofed `X-Forwarded-For` values are ignored), a global limit (30 runs/min) and a rolling 24h run cap (300) that bound LLM spend, input size limits, bounded scanner concurrency, non-root container, pinned and SHA-256-verified Gitleaks binary.
+6. **Abuse-resistant public demo:** per-client rate limit (8 runs/min, keyed on Cloudflare's `CF-Connecting-IP` on Render or the proxy-appended `X-Forwarded-For` entry, so spoofed values are ignored), a global limit (30 runs/min) and a rolling 24h run cap (300) that bound LLM spend, input size limits, bounded scanner concurrency, non-root container, pinned and SHA-256-verified Gitleaks binary.
 
 ---
 
@@ -107,7 +107,8 @@ pytest -q
 | `MAL_RATE_LIMIT` | `8` | Runs per minute per client IP. |
 | `MAL_GLOBAL_RATE_LIMIT` | `30` | Runs per minute across all clients (cost ceiling). |
 | `MAL_DAILY_RUN_CAP` | `300` | Runs per rolling 24h across all clients (daily LLM budget). |
-| `MAL_TRUSTED_PROXY_HOPS` | `1` | Reverse proxies that append to `X-Forwarded-For` (Render = 1). The client IP is taken that many entries from the right; client-supplied entries are ignored. |
+| `MAL_CLIENT_IP_HEADER` | unset (`cf-connecting-ip` in `render.yaml`) | Header set by a trusted edge that holds the real client IP. On Render, Cloudflare sets `CF-Connecting-IP` and rejects (403) client requests that try to supply it. Enable only behind such an edge. |
+| `MAL_TRUSTED_PROXY_HOPS` | `1` | Fallback when no edge header: proxies that append to `X-Forwarded-For`. The client IP is taken that many entries from the right; client-supplied entries are ignored. |
 
 LLM calls use structured outputs (Pydantic-validated), `effort` tuned per stage (low for classification and generation, medium for triage), and server-side refusal fallbacks. Security content can occasionally trigger model safety classifiers; when that happens the stage falls back to the deterministic engine instead of failing.
 

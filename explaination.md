@@ -208,7 +208,7 @@ Locally, a Windows `tools/gitleaks.exe` (v8.28.0) is used. It is git-ignored and
 
 1. Browser `POST /api/runs` with `{prompt, language, code?, filename?, enforce_intake_block?}`.
 2. FastAPI validates the body against `RunRequest` (Pydantic). Invalid input returns **HTTP 422**, for example prompts over 8,000 characters.
-3. The rate limiter (`check_rate`) resolves the client IP from the **proxy-appended** (rightmost) `X-Forwarded-For` entry, ignoring client-supplied entries, then enforces three limits: **8 runs/min per client**, **30 runs/min globally** and **300 runs per rolling 24 h globally**. A rejection returns **HTTP 429** with `Retry-After: 60` and a reason (`"Rate limit: 8 runs per minute per client"`, `"Demo is busy: global rate limit reached…"` or `"Daily demo budget reached…"`). Rejected requests don't consume budget.
+3. The rate limiter (`check_rate`) resolves the client IP without trusting client input (`client_ip_from`): first a trusted edge header (`MAL_CLIENT_IP_HEADER`, which is `cf-connecting-ip` on Render), then the `X-Forwarded-For` entry `MAL_TRUSTED_PROXY_HOPS` positions from the right, then the TCP peer. It then enforces three limits: **8 runs/min per client**, **30 runs/min globally** and **300 runs per rolling 24 h globally**. A rejection returns **HTTP 429** with `Retry-After: 60` and a reason (`"Rate limit: 8 runs per minute per client"`, `"Demo is busy: global rate limit reached…"` or `"Daily demo budget reached…"`). Rejected requests don't consume budget.
 4. A run ID is generated: `uuid4().hex[:12]` (12 hex characters).
 5. The run record is created with all 6 stages set to `pending` and stored in `_runs` (an `OrderedDict` guarded by `_runs_lock`). If more than **200** runs exist, the oldest is evicted (FIFO).
 6. A **daemon thread** runs `_execute(run, req)`. The HTTP call returns immediately with `{"id": rid}`.
@@ -725,7 +725,7 @@ Base URL: `https://mal-agentic-sdlc.onrender.com`. OpenAPI UI at `/api/docs` (Re
 | `POST` | `/api/runs` | `RunRequest` JSON | `{"id": "<12 hex>"}` (pipeline continues asynchronously) | 422 validation, 429 rate limit |
 | `GET` | `/api/runs/{id}` | none | Run object: `id, status (running/complete), created, language, prompt, stages{intake, generation, scan, triage, gate, production}, finished`. Each stage has `{status: pending/running/done/skipped/error, started, duration_ms, result, error?}` | 404 `run not found` |
 | `GET` | `/api/runs/{id}/audit` | none | `{events: [...this run's events], chain: {valid, events, head} or {valid:false, broken_at}}` | none |
-| `GET` | `/api/health` | none | `{status, llm{enabled, model, mode: claude/offline-heuristic}, scanners{semgrep, bandit, gitleaks: bool}, policy_version, rate_limits{per_client_per_min, global_per_min, daily_cap, trusted_proxy_hops, forwarded_entries_seen}}` (no IPs disclosed; `forwarded_entries_seen` lets operators confirm the hop setting) | none |
+| `GET` | `/api/health` | none | `{status, llm{enabled, model, mode: claude/offline-heuristic}, scanners{semgrep, bandit, gitleaks: bool}, policy_version, rate_limits{per_client_per_min, global_per_min, daily_cap, trusted_proxy_hops, client_ip_header, client_ip_source, forwarded_chain[public/private/invalid…], edge_headers[], cf_ip_class, cf_ip_xff_position}}`. No IP addresses are disclosed, only address classes and positions, so operators can confirm the client-IP configuration matches the real proxy chain | none |
 | `GET` | `/api/docs` | none | Swagger UI | none |
 | `GET` | `/` | none | `static/index.html` | none |
 | `GET` | `/static/*` | none | JS/CSS assets | none |
@@ -787,7 +787,7 @@ Dark theme. Severity colours: Critical `#ff4d6d`, High `#ff8c42`, Medium `#f6c44
 | Subprocesses | No shell, argument lists, 90 s timeout, metrics/version-check off | `scanners.py` |
 | Path traversal | `safe_filename()` (tested) | `scanners.py` |
 | Concurrency / DoS | Semaphore of 2 concurrent scans; max 200 stored runs; input caps (prompt 8 k, code 200 k, filename 200) | `main.py`, `schemas.py` |
-| Rate limiting / LLM cost abuse | **Spoof-resistant client IP** (rightmost proxy-appended `X-Forwarded-For` entry, `MAL_TRUSTED_PROXY_HOPS`); 8 runs/min per client; **global** 30 runs/min; **rolling 24 h cap** of 300 runs; thread-safe (`_rate_lock`); bounded memory; `429` + `Retry-After` | `main.py` |
+| Rate limiting / LLM cost abuse | **Spoof-resistant client IP** (Cloudflare `CF-Connecting-IP` via `MAL_CLIENT_IP_HEADER` on Render; otherwise the proxy-appended `X-Forwarded-For` entry via `MAL_TRUSTED_PROXY_HOPS`); 8 runs/min per client; **global** 30 runs/min; **rolling 24 h cap** of 300 runs; thread-safe (`_rate_lock`); bounded memory; `429` + `Retry-After` | `main.py` |
 | HTTP headers | `Content-Security-Policy` (strict, self-only, `frame-ancestors 'none'`, `base-uri 'none'`, `form-action 'self'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`. CSP is removed **only** on `/api/docs` because Swagger UI loads from a CDN | `main.py` |
 | XSS | DOM built via `textContent`; no `innerHTML` | `app.js` |
 | Server-authoritative gate | Browser can only submit input and observe; it cannot supply findings or decisions | `main.py` |
@@ -834,7 +834,8 @@ Dark theme. Severity colours: Critical `#ff4d6d`, High `#ff8c42`, Medium `#f6c44
 | `MAL_RATE_LIMIT` | `8` | Runs per minute per client IP |
 | `MAL_GLOBAL_RATE_LIMIT` | `30` | Runs per minute across all clients |
 | `MAL_DAILY_RUN_CAP` | `300` | Runs per rolling 24 h across all clients (LLM budget ceiling) |
-| `MAL_TRUSTED_PROXY_HOPS` | `1` | Number of proxies that append to `X-Forwarded-For`; the client IP is taken that many entries from the right |
+| `MAL_CLIENT_IP_HEADER` | unset (`cf-connecting-ip` in `render.yaml`) | Trusted edge header holding the client IP; takes precedence when it contains a valid IP. Enable only behind an edge that sets/overwrites it |
+| `MAL_TRUSTED_PROXY_HOPS` | `1` | Fallback: number of proxies that append to `X-Forwarded-For`; the client IP is taken that many entries from the right |
 | `PORT` | `8000` | Listen port (Render injects it) |
 | `SEMGREP_SEND_METRICS` / `SEMGREP_ENABLE_VERSION_CHECK` | `off` / `0` | Set in the Dockerfile and by the runner |
 
@@ -889,7 +890,7 @@ Docker: `docker build -t mal-sdlc . && docker run -p 8000:8000 -e ANTHROPIC_API_
 
 **File:** `tests/test_pipeline.py` · Runs with `MAL_LLM_DISABLED=1` (deterministic, offline, no API cost). Real-scanner tests are skipped automatically if a scanner is missing.
 
-**Latest local result: `26 passed in 42.74s`** (Semgrep 1.187.0, Bandit 1.9.4, Gitleaks 8.28.0).
+**Latest local result: `27 passed in 42.50s`** (Semgrep 1.187.0, Bandit 1.9.4, Gitleaks 8.28.0).
 
 | # | Test | What it proves |
 |---|---|---|
@@ -912,7 +913,8 @@ Docker: `docker build -t mal-sdlc . && docker run -p 8000:8000 -e ANTHROPIC_API_
 | 23 | `test_daily_cap` | Rolling 24 h cap enforced, then released after 24 h |
 | 24 | `test_rejected_requests_do_not_consume_budget` | A blocked abuser can't burn the global/daily budget |
 | 25 | `test_api_returns_429_with_retry_after` | API returns 429 with a `Retry-After: 60` header |
-| 26 | `test_api_rejects_oversized_input` | 9,000-char prompt gives 422 |
+| 26 | `test_trusted_edge_header_takes_precedence_and_is_validated` | Trusted edge header (Cloudflare) wins; an invalid header value falls back to XFF hop logic |
+| 27 | `test_api_rejects_oversized_input` | 9,000-char prompt gives 422 |
 
 ---
 
@@ -974,7 +976,7 @@ Prompt: *"Write a Flask endpoint that returns a customer account balance by acco
 - **Agent identity / provenance** (which agent, model, prompt and tool permissions produced a commit) should be signed (e.g. Sigstore/in-toto attestation) and attached to every PR.
 
 ### 28.2 Observations from the code review (worth knowing before the interview)
-- **FIXED: rate-limit bypass with a spoofed `X-Forwarded-For`.** The original `_client_ip()` took the **first** (client-controlled) XFF entry. On the live Render deployment, 9 runs sent within a minute, each with a different fake XFF value, were all accepted (limit 8), confirming that Render's proxy keeps the client's header and appends its own entry. Since every run can make up to 4 paid Claude calls, this was a cost-abuse risk. The fix: (1) `client_ip_from()` uses the **rightmost proxy-appended entry** (`MAL_TRUSTED_PROXY_HOPS`, default 1); (2) a **global** limit (30/min) and a **rolling 24 h cap** (300 runs) bound spend even if IP attribution were ever wrong; (3) the limiter is lock-protected, prunes idle clients, doesn't let rejected requests consume budget, and returns `Retry-After`. Covered by 7 regression tests. Keep a spend limit set in the Anthropic console as well.
+- **FIXED: rate-limit bypass with a spoofed `X-Forwarded-For`.** The original `_client_ip()` took the **first** (client-controlled) XFF entry. On the live Render deployment, 9 runs sent within a minute, each with a different fake XFF value, were all accepted (limit 8), confirming that Render's proxy keeps the client's header and appends its own entry. Since every run can make up to 4 paid Claude calls, this was a cost-abuse risk. The fix: (1) `client_ip_from()` no longer trusts client input. On Render it uses **Cloudflare's `CF-Connecting-IP`** (`MAL_CLIENT_IP_HEADER`). Live probing showed Render's chain is `client, cloudflare-edge, render-lb` appended after anything the client sends, and Cloudflare **rejects with 403** any request that tries to supply `CF-Connecting-IP` itself, so the header can't be spoofed. Elsewhere it falls back to the `X-Forwarded-For` entry `MAL_TRUSTED_PROXY_HOPS` from the right (on Render, the equivalent is 3); (2) a **global** limit (30/min) and a **rolling 24 h cap** (300 runs) bound spend even if IP attribution were ever wrong; (3) the limiter is lock-protected, prunes idle clients, doesn't let rejected requests consume budget, and returns `Retry-After`. Covered by 8 regression tests. Keep a spend limit set in the Anthropic console as well.
 - **Shared IPs.** Clients behind one NAT or corporate proxy share the 8/min per-client bucket. That's acceptable for a demo; production would authenticate users and rate-limit per identity.
 - **No authentication on the read endpoints.** Anyone with a run ID can read the run (including submitted code). IDs are 48-bit random and not enumerable in practice; production would add SSO/OIDC and per-team authorisation.
 - **The audit chain is global and in memory.** `/api/runs/{id}/audit` returns `verify()` of the whole chain, not just that run. When the deque passes 2,000 events the oldest are dropped. Verification still passes because the first remaining event's `prev` isn't checked, but the earliest history is gone, which is another reason for external WORM storage.
