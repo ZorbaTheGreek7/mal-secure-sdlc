@@ -119,7 +119,7 @@ def test_api_end_to_end_blocks_and_writes_audit():
 
 
 # ------------------------------------------------------------- rate limiting
-from app import main as m  # noqa: E402
+from app import ratelimit as m  # noqa: E402
 
 
 def test_client_ip_ignores_spoofed_forwarded_for():

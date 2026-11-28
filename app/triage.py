@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 
 from .llm import LLMUnavailable, structured_call
-from .schemas import SEVERITY_ORDER, Finding, TriagedFinding, TriageReport, max_severity
+from .schemas import Finding, TriagedFinding, TriageReport, max_severity
 
 # CWE knowledge base tailored to a licensed Islamic digital bank.
 # Used as the offline triage engine and to ground / back-fill the LLM.

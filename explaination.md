@@ -183,7 +183,7 @@ Locally, a Windows `tools/gitleaks.exe` (v8.28.0) is used. It is git-ignored and
 | Layer | Modules | Responsibility |
 |---|---|---|
 | Presentation | `static/*` | Dashboard UI, presets, visualisation of each stage, audit view |
-| API / orchestration | `app/main.py` | HTTP endpoints, rate limiting, security headers, run lifecycle, stage orchestration, fail-closed handling |
+| API / orchestration | `app/main.py` | HTTP endpoints, security headers, run lifecycle, stage orchestration, fail-closed handling |
 | Pipeline stages | `prompt_classifier.py`, `codegen.py`, `scanners.py`, `triage.py`, `policy.py`, `remediation.py`, `production.py` | One module per stage, each with an LLM path and a deterministic fallback (except scan, gate and production, which are fully deterministic) |
 | Cross-cutting | `llm.py`, `schemas.py`, `audit.py` | Claude wrapper, typed contracts, tamper-evident audit log |
 | Rules / knowledge | `rules/semgrep/mal-fintech.yml`, `KB` in `triage.py`, `RULES` in `prompt_classifier.py`, `_SECURE_EXAMPLES`, `_GUARDRAILS` | Versioned, reviewable security knowledge |
@@ -253,7 +253,8 @@ Everything is in memory on a **single instance**, so it is lost on restart or re
 mal-secure-sdlc/
 ├── app/
 │   ├── __init__.py            empty package marker
-│   ├── main.py                FastAPI app, middleware, rate limiter, run orchestration (_execute), endpoints   (224 lines)
+│   ├── main.py                FastAPI app, middleware, run orchestration (_execute), endpoints
+│   ├── ratelimit.py           client-IP resolution, per-client / global / daily limits, health diagnostics
 │   ├── schemas.py             Pydantic contracts for every stage + API input; severity ordering helpers        (129)
 │   ├── llm.py                 Anthropic SDK wrapper: structured_call(), LLMUnavailable, llm_enabled()          (86)
 │   ├── prompt_classifier.py   Stage 1: regex floor (16 rules) + Claude classifier                              (142)
@@ -787,7 +788,7 @@ Dark theme. Severity colours: Critical `#ff4d6d`, High `#ff8c42`, Medium `#f6c44
 | Subprocesses | No shell, argument lists, 90 s timeout, metrics/version-check off | `scanners.py` |
 | Path traversal | `safe_filename()` (tested) | `scanners.py` |
 | Concurrency / DoS | Semaphore of 2 concurrent scans; max 200 stored runs; input caps (prompt 8 k, code 200 k, filename 200) | `main.py`, `schemas.py` |
-| Rate limiting / LLM cost abuse | **Spoof-resistant client IP** (Cloudflare `CF-Connecting-IP` via `MAL_CLIENT_IP_HEADER` on Render; otherwise the proxy-appended `X-Forwarded-For` entry via `MAL_TRUSTED_PROXY_HOPS`); 8 runs/min per client; **global** 30 runs/min; **rolling 24 h cap** of 300 runs; thread-safe (`_rate_lock`); bounded memory; `429` + `Retry-After` | `main.py` |
+| Rate limiting / LLM cost abuse | **Spoof-resistant client IP** (Cloudflare `CF-Connecting-IP` via `MAL_CLIENT_IP_HEADER` on Render; otherwise the proxy-appended `X-Forwarded-For` entry via `MAL_TRUSTED_PROXY_HOPS`); 8 runs/min per client; **global** 30 runs/min; **rolling 24 h cap** of 300 runs; thread-safe (`_lock`); bounded memory; `429` + `Retry-After` | `ratelimit.py` |
 | HTTP headers | `Content-Security-Policy` (strict, self-only, `frame-ancestors 'none'`, `base-uri 'none'`, `form-action 'self'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`. CSP is removed **only** on `/api/docs` because Swagger UI loads from a CDN | `main.py` |
 | XSS | DOM built via `textContent`; no `innerHTML` | `app.js` |
 | Server-authoritative gate | Browser can only submit input and observe; it cannot supply findings or decisions | `main.py` |

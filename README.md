@@ -135,7 +135,8 @@ Railway and Fly.io work the same way with the included `Dockerfile` (it honours 
 
 ```
 app/
-  main.py               API, background pipeline runner, rate limiting, security headers
+  main.py               API, background pipeline runner, security headers
+  ratelimit.py          client-IP resolution, per-client/global/daily limits
   prompt_classifier.py  Stage 1  (LLM + deterministic floor)
   codegen.py            Stage 2  (simulated coding agent)
   scanners.py           Stage 3  (Semgrep / Bandit / Gitleaks + correlation)
